@@ -16,6 +16,8 @@ services:
       - GPG_PASSPHRASE
       - GPG_PRIVATE_KEY
       - MAVEN_OPTS
+      - TEST_FILTER
+      - CI
     volumes:
       - ~/.ssh:/root/.ssh
       - ~/.gnupg:/root/.gnupg
@@ -35,6 +37,65 @@ services:
       ../mvnw -B -ntp integration-test failsafe:verify -Dtcnative.classifier=linux-x86_64-fedora
     "'
 
+  # The "build" service above runs the whole reactor's tests in one ~1h+ invocation, longer than one fork-CI
+  # job can run. The build-part-* services split that same suite across ci-build.yml matrix legs: each leg
+  # installs the full reactor with -DskipTests, then runs the tests of its share of the modules. build-part-main
+  # takes every module the other parts do not name, so together they cover the whole reactor plus the
+  # testsuite-shading integration tests. Lint/static-analysis gates (checkstyle, forbiddenapis, revapi, japicmp,
+  # animal-sniffer, xml format) are skipped: they run no tests. The legs whose modules hold OpenSSL tests run them
+  # with -Pboringssl (as upstream's build-leak-boringssl-static does): the fedora tcnative links the centos-6
+  # system OpenSSL 1.0.1, which lacks ALPN, TLSv1.3, session cache and KeyManagerFactory support, so those
+  # OpenSSL test variants would only skip.
+  build-part-main:
+    <<: *common
+    command: '/bin/bash -cl "
+      ./mvnw -B -ntp clean install -DskipTests=true -Dtcnative.classifier=linux-x86_64-fedora -Dcheckstyle.skip=true -Dforbiddenapis.skip=true -Drevapi.skip=true -Djapicmp.skip=true -Danimal.sniffer.skip=true -Dxml.skip=true &&
+      ./mvnw -B -ntp -Pboringssl install -pl !handler,!transport-native-unix-common-tests,!transport-native-unix-common,!transport-classes-epoll,!transport-native-epoll,!testsuite,!testsuite-autobahn,!testsuite-http2,!testsuite-osgi,!testsuite-shading,!testsuite-native,!testsuite-native-image,!testsuite-native-image-client,!testsuite-native-image-client-runtime-init,!transport-blockhound-tests -Dio.netty.testsuite.badHost=netty.io -Dcheckstyle.skip=true -Dforbiddenapis.skip=true -Drevapi.skip=true -Djapicmp.skip=true -Danimal.sniffer.skip=true -Dxml.skip=true $${TEST_FILTER:+-Dtest=$$TEST_FILTER -Dsurefire.failIfNoSpecifiedTests=false}
+    "'
+
+  build-part-handler:
+    <<: *common
+    command: '/bin/bash -cl "
+      ./mvnw -B -ntp clean install -DskipTests=true -Dtcnative.classifier=linux-x86_64-fedora -Dcheckstyle.skip=true -Dforbiddenapis.skip=true -Drevapi.skip=true -Djapicmp.skip=true -Danimal.sniffer.skip=true -Dxml.skip=true &&
+      ./mvnw -B -ntp -Pboringssl install -pl handler -Dio.netty.testsuite.badHost=netty.io -Dcheckstyle.skip=true -Dforbiddenapis.skip=true -Drevapi.skip=true -Djapicmp.skip=true -Danimal.sniffer.skip=true -Dxml.skip=true $${TEST_FILTER:+-Dtest=$$TEST_FILTER -Dsurefire.failIfNoSpecifiedTests=false}
+    "'
+
+  build-part-native:
+    <<: *common
+    # host networking exposes an IPv6 + multicast capable interface to the multicast IPv6 tests
+    network_mode: host
+    command: '/bin/bash -cl "
+      ./mvnw -B -ntp clean install -DskipTests=true -Dtcnative.classifier=linux-x86_64-fedora -Dcheckstyle.skip=true -Dforbiddenapis.skip=true -Drevapi.skip=true -Djapicmp.skip=true -Danimal.sniffer.skip=true -Dxml.skip=true &&
+      ./mvnw -B -ntp install -pl transport-native-unix-common-tests,transport-native-unix-common,transport-classes-epoll,transport-native-epoll -Dio.netty.testsuite.badHost=netty.io -Dtcnative.classifier=linux-x86_64-fedora -Dcheckstyle.skip=true -Dforbiddenapis.skip=true -Drevapi.skip=true -Djapicmp.skip=true -Danimal.sniffer.skip=true -Dxml.skip=true $${TEST_FILTER:+-Dtest=$$TEST_FILTER -Dsurefire.failIfNoSpecifiedTests=false}
+    "'
+
+  build-part-testsuite:
+    <<: *common
+    # host networking exposes an IPv6 + multicast capable interface to the multicast IPv6 tests
+    network_mode: host
+    command: '/bin/bash -cl "
+      ./mvnw -B -ntp clean install -DskipTests=true -Dtcnative.classifier=linux-x86_64-fedora -Dcheckstyle.skip=true -Dforbiddenapis.skip=true -Drevapi.skip=true -Djapicmp.skip=true -Danimal.sniffer.skip=true -Dxml.skip=true &&
+      ./mvnw -B -ntp install -pl testsuite -Dio.netty.testsuite.badHost=netty.io -Dtcnative.classifier=linux-x86_64-fedora -Dcheckstyle.skip=true -Dforbiddenapis.skip=true -Drevapi.skip=true -Djapicmp.skip=true -Danimal.sniffer.skip=true -Dxml.skip=true $${TEST_FILTER:+-Dtest=$$TEST_FILTER -Dsurefire.failIfNoSpecifiedTests=false}
+    "'
+
+  build-part-testsuites-extra:
+    <<: *common
+    command: '/bin/bash -cl "
+      ./mvnw -B -ntp clean install -DskipTests=true -Dtcnative.classifier=linux-x86_64-fedora -Dcheckstyle.skip=true -Dforbiddenapis.skip=true -Drevapi.skip=true -Djapicmp.skip=true -Danimal.sniffer.skip=true -Dxml.skip=true &&
+      ./mvnw -B -ntp -Pboringssl install -pl testsuite-autobahn,testsuite-http2,testsuite-osgi,testsuite-native,testsuite-native-image,testsuite-native-image-client,testsuite-native-image-client-runtime-init,transport-blockhound-tests -Dio.netty.testsuite.badHost=netty.io -Dcheckstyle.skip=true -Dforbiddenapis.skip=true -Drevapi.skip=true -Djapicmp.skip=true -Danimal.sniffer.skip=true -Dxml.skip=true $${TEST_FILTER:+-Dtest=$$TEST_FILTER -Dsurefire.failIfNoSpecifiedTests=false} &&
+      cd testsuite-shading &&
+      ../mvnw -B -ntp integration-test failsafe:verify -Dtcnative.classifier=linux-x86_64-fedora -Dcheckstyle.skip=true -Dforbiddenapis.skip=true -Drevapi.skip=true -Djapicmp.skip=true -Danimal.sniffer.skip=true -Dxml.skip=true
+    "'
+
+  # netty-codec on the JDK 8 image the release jar is built with in ci-deploy.yml, in addition to its
+  # JDK 11 run in build-part-main.
+  build-part-codec-java8:
+    <<: *common
+    command: '/bin/bash -cl "
+      ./mvnw -B -ntp clean install -pl codec -am -DskipTests=true -Dtcnative.classifier=linux-x86_64-fedora -Dcheckstyle.skip=true -Dforbiddenapis.skip=true -Drevapi.skip=true -Djapicmp.skip=true -Danimal.sniffer.skip=true -Dxml.skip=true &&
+      ./mvnw -B -ntp install -pl codec -Dio.netty.testsuite.badHost=netty.io -Dtcnative.classifier=linux-x86_64-fedora -Dcheckstyle.skip=true -Dforbiddenapis.skip=true -Drevapi.skip=true -Djapicmp.skip=true -Danimal.sniffer.skip=true -Dxml.skip=true $${TEST_FILTER:+-Dtest=$$TEST_FILTER -Dsurefire.failIfNoSpecifiedTests=false}
+    "'
+
   deploy:
     <<: *common
     command: /bin/bash -cl "./mvnw -B -ntp clean deploy -DskipTests=true"
@@ -47,7 +108,7 @@ services:
       - ~/.m2:/root/.m2
       - ~/local-staging:/root/local-staging
       - ..:/code
-    command: /bin/bash -cl "./mvnw -B -ntp clean package org.sonatype.plugins:nexus-staging-maven-plugin:deploy -DaltStagingDirectory=/root/local-staging -DskipRemoteStaging=true -DskipTests=true"
+    command: /bin/bash -cl "./mvnw -B -ntp clean package deploy:deploy -DaltDeploymentRepository=local-staging::default::file:///root/local-staging -DskipTests=true -Dcheckstyle.skip=true -Dforbiddenapis.skip=true -Drevapi.skip=true -Djapicmp.skip=true -Danimal.sniffer.skip=true -Dxml.skip=true"
 
   stage-release:
     <<: *common
